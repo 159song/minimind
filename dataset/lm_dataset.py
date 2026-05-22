@@ -28,9 +28,17 @@ def pre_processing_chat(conversations, add_system_ratio=0.2):
             return [{'role': 'system', 'content': random.choice(SYSTEM_PROMPTS)}] + conversations
     return conversations
 
-def post_processing_chat(prompt_content, empty_think_ratio=0.2):
-    # 以80%概率移除空思考标签
-    if '<think>\n\n</think>\n\n' in prompt_content and random.random() > empty_think_ratio:
+def _get_chat_markers(tokenizer):
+    """Extract assistant start/end marker token IDs from the chat template."""
+    # Tokenize the ChatML assistant prefix and message suffix
+    bos_id = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
+    eos_id = tokenizer.encode("<|im_end|>\n", add_special_tokens=False)
+    return bos_id, eos_id
+
+
+def post_processing_chat(prompt_content, empty_think_ratio=1.0):
+    # 移除空思考标签（默认始终移除，与generate_labels的marker搜索保持一致）
+    if '<think>\n\n</think>\n\n' in prompt_content and random.random() < empty_think_ratio:
         prompt_content = prompt_content.replace('<think>\n\n</think>\n\n', '')
     return prompt_content
 
@@ -62,8 +70,7 @@ class SFTDataset(Dataset):
         self.max_length = max_length
         features = Features({'conversations': [{'role': Value('string'), 'content': Value('string'), 'reasoning_content': Value('string'), 'tools': Value('string'), 'tool_calls': Value('string')}]})
         self.samples = load_dataset('json', data_files=jsonl_path, split='train', features=features)
-        self.bos_id = tokenizer(f'{tokenizer.bos_token}assistant\n', add_special_tokens=False).input_ids
-        self.eos_id = tokenizer(f'{tokenizer.eos_token}\n', add_special_tokens=False).input_ids
+        self.bos_id, self.eos_id = _get_chat_markers(tokenizer)
 
     def __len__(self):
         return len(self.samples)
@@ -82,7 +89,8 @@ class SFTDataset(Dataset):
             messages,
             tokenize=False,
             add_generation_prompt=False,
-            tools=tools
+            tools=tools,
+            enable_thinking=False,
         )
 
     def generate_labels(self, input_ids):
@@ -125,8 +133,7 @@ class DPODataset(Dataset):
         self.tokenizer = tokenizer
         self.max_length = max_length
         self.padding = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
-        self.bos_id = tokenizer(f'{tokenizer.bos_token}assistant\n', add_special_tokens=False).input_ids
-        self.eos_id = tokenizer(f'{tokenizer.eos_token}\n', add_special_tokens=False).input_ids
+        self.bos_id, self.eos_id = _get_chat_markers(tokenizer)
         self.samples = load_dataset('json', data_files=file_path, split='train')
 
     def __len__(self):
@@ -137,12 +144,12 @@ class DPODataset(Dataset):
         chosen = sample['chosen']  # 是一个 list，里面包含若干 {role, content}
         rejected = sample['rejected']  # 同上
         chosen_prompt = self.tokenizer.apply_chat_template(
-            chosen, tokenize=False, add_generation_prompt=False
+            chosen, tokenize=False, add_generation_prompt=False, enable_thinking=False
         )
         chosen_prompt = post_processing_chat(chosen_prompt)
 
         rejected_prompt = self.tokenizer.apply_chat_template(
-            rejected, tokenize=False, add_generation_prompt=False
+            rejected, tokenize=False, add_generation_prompt=False, enable_thinking=False
         )
         rejected_prompt = post_processing_chat(rejected_prompt)
         chosen_encoding = self.tokenizer(
@@ -199,8 +206,7 @@ class RLAIFDataset(Dataset):
         self.max_length = max_length
         self.thinking_ratio = thinking_ratio  # 按概率开启 thinking
         self.samples = load_dataset('json', data_files=jsonl_path, split='train')
-        self.bos_id = tokenizer(f'{tokenizer.bos_token}assistant', add_special_tokens=False).input_ids
-        self.eos_id = tokenizer(f'{tokenizer.eos_token}', add_special_tokens=False).input_ids
+        self.bos_id, self.eos_id = _get_chat_markers(tokenizer)
 
     def __len__(self):
         return len(self.samples)

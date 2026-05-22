@@ -11,7 +11,6 @@ import warnings
 import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM, TextStreamer
 from openai import OpenAI
-from model.model_minimind import MiniMindConfig, MiniMindForCausalLM
 from trainer.trainer_utils import setup_seed, get_model_params
 from dataset.tools_defination import TOOLS
 from dataset.tools_excaute import MOCK_RESULTS
@@ -28,24 +27,12 @@ def get_tools(names):
 
 
 def init_model(args):
-    tokenizer = AutoTokenizer.from_pretrained(args.load_from)
-    if "model" in args.load_from:
-        model = MiniMindForCausalLM(
-            MiniMindConfig(
-                hidden_size=args.hidden_size,
-                num_hidden_layers=args.num_hidden_layers,
-                use_moe=bool(args.use_moe),
-            )
-        )
-        moe_suffix = "_moe" if args.use_moe else ""
-        ckp = f"./{args.save_dir}/{args.weight}_{args.hidden_size}{moe_suffix}.pth"
-        model.load_state_dict(torch.load(ckp, map_location=args.device), strict=True)
-    else:
-        model = AutoModelForCausalLM.from_pretrained(
-            args.load_from, trust_remote_code=True
-        )
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
+    model = AutoModelForCausalLM.from_pretrained(
+        args.model_path, trust_remote_code=True, torch_dtype=torch.float16
+    )
     get_model_params(model, model.config)
-    return model.half().eval().to(args.device), tokenizer
+    return model.eval().to(args.device), tokenizer
 
 
 def parse_tool_calls(text):
@@ -113,7 +100,7 @@ def generate(model, tokenizer, messages, tools, args):
     st = time.time()
     print("🧠: ", end="")
     generated_ids = model.generate(
-        inputs["input_ids"],
+        input_ids=inputs["input_ids"],
         attention_mask=inputs["attention_mask"],
         max_new_tokens=args.max_new_tokens,
         do_sample=True,
@@ -253,26 +240,10 @@ def main():
         help="推理后端（local=本地模型，api=OpenAI兼容接口）",
     )
     parser.add_argument(
-        "--load_from",
+        "--model_path",
         default="../model",
         type=str,
-        help="模型加载路径（model=原生torch权重，其他路径=transformers格式）",
-    )
-    parser.add_argument("--save_dir", default="../out", type=str, help="模型权重目录")
-    parser.add_argument(
-        "--weight",
-        default="full_sft",
-        type=str,
-        help="权重名称前缀（pretrain, full_sft, rlhf, reason, ppo_actor, grpo, spo）",
-    )
-    parser.add_argument("--hidden_size", default=768, type=int, help="隐藏层维度")
-    parser.add_argument("--num_hidden_layers", default=8, type=int, help="隐藏层数量")
-    parser.add_argument(
-        "--use_moe",
-        default=0,
-        type=int,
-        choices=[0, 1],
-        help="是否使用MoE架构（0=否，1=是）",
+        help="HuggingFace模型路径或本地目录",
     )
     parser.add_argument("--max_new_tokens", default=512, type=int, help="最大生成长度")
     parser.add_argument(

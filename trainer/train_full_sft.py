@@ -14,7 +14,6 @@ from contextlib import nullcontext
 from torch import optim, nn
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, DistributedSampler
-from model.model_minimind import MiniMindConfig
 from dataset.lm_dataset import SFTDataset
 from trainer.trainer_utils import (
     get_lr,
@@ -80,8 +79,8 @@ def train_epoch(epoch, loader, iters, start_step=0, wandb=None):
 
         if (step % args.save_interval == 0 or step == iters) and is_main_process():
             model.eval()
-            moe_suffix = "_moe" if lm_config.use_moe else ""
-            ckp = f"{args.save_dir}/{args.save_weight}_{lm_config.hidden_size}{moe_suffix}.pth"
+            model_tag = os.path.basename(args.hf_model_path.rstrip("/"))
+            ckp = f"{args.save_dir}/{args.save_weight}_{model_tag}.pth"
             raw_model = (
                 model.module if isinstance(model, DistributedDataParallel) else model
             )
@@ -89,7 +88,7 @@ def train_epoch(epoch, loader, iters, start_step=0, wandb=None):
             state_dict = raw_model.state_dict()
             torch.save({k: v.half().cpu() for k, v in state_dict.items()}, ckp)
             lm_checkpoint(
-                lm_config,
+                args.hf_model_path,
                 weight=args.save_weight,
                 model=model,
                 optimizer=optimizer,
@@ -135,20 +134,17 @@ if __name__ == "__main__":
     parser.add_argument("--grad_clip", type=float, default=1.0, help="梯度裁剪阈值")
     parser.add_argument("--log_interval", type=int, default=100, help="日志打印间隔")
     parser.add_argument("--save_interval", type=int, default=1000, help="模型保存间隔")
-    parser.add_argument("--hidden_size", default=768, type=int, help="隐藏层维度")
-    parser.add_argument("--num_hidden_layers", default=8, type=int, help="隐藏层数量")
+    parser.add_argument(
+        "--hf_model_path",
+        type=str,
+        default="Qwen/Qwen3.5-0.8B",
+        help="HuggingFace模型路径",
+    )
     parser.add_argument(
         "--max_seq_len",
         default=768,
         type=int,
         help="训练的最大截断长度（中文1token≈1.5~1.7字符）",
-    )
-    parser.add_argument(
-        "--use_moe",
-        default=0,
-        type=int,
-        choices=[0, 1],
-        help="是否使用MoE架构（0=否，1=是）",
     )
     parser.add_argument(
         "--data_path",
@@ -157,19 +153,13 @@ if __name__ == "__main__":
         help="训练数据路径",
     )
     parser.add_argument(
-        "--from_weight",
-        default="pretrain",
-        type=str,
-        help="基于哪个权重训练，为none则不基于任何权重训练",
-    )
-    parser.add_argument(
         "--from_resume",
         default=0,
         type=int,
         choices=[0, 1],
         help="是否自动检测&续训（0=否，1=是）",
     )
-    parser.add_argument("--use_wandb", default=True, type=bool, help="是否使用wandb")
+    parser.add_argument("--use_wandb", type=bool, default=True, help="是否使用wandb")
     parser.add_argument(
         "--wandb_project", type=str, default="MiniMind-Full-SFT", help="wandb项目名"
     )
@@ -188,15 +178,13 @@ if __name__ == "__main__":
         args.device = f"cuda:{local_rank}"
     setup_seed(42 + (dist.get_rank() if dist.is_initialized() else 0))
 
-    # ========== 2. 配置目录、模型参数、检查ckp ==========
+    # ========== 2. 配置目录、检查ckp ==========
     os.makedirs(args.save_dir, exist_ok=True)
-    lm_config = MiniMindConfig(
-        hidden_size=args.hidden_size,
-        num_hidden_layers=args.num_hidden_layers,
-        use_moe=bool(args.use_moe),
-    )
+    model_tag = os.path.basename(args.hf_model_path.rstrip("/"))
     ckp_data = (
-        lm_checkpoint(lm_config, weight=args.save_weight, save_dir="../checkpoints")
+        lm_checkpoint(
+            args.hf_model_path, weight=args.save_weight, save_dir="../checkpoints"
+        )
         if args.from_resume == 1
         else None
     )
@@ -221,7 +209,7 @@ if __name__ == "__main__":
         )
 
     # ========== 5. 定义模型、数据、优化器 ==========
-    model, tokenizer = init_model(lm_config, args.from_weight, device=args.device)
+    model, tokenizer = init_model(args.hf_model_path, device=args.device)
     train_ds = SFTDataset(args.data_path, tokenizer, max_length=args.max_seq_len)
     train_sampler = DistributedSampler(train_ds) if dist.is_initialized() else None
     scaler = torch.cuda.amp.GradScaler(enabled=(args.dtype == "float16"))

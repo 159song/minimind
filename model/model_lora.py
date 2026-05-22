@@ -19,17 +19,22 @@ class LoRA(nn.Module):
 
 
 def apply_lora(model, rank=16):
-    for name, module in model.named_modules():
-        if isinstance(module, nn.Linear) and module.weight.shape[0] == module.weight.shape[1]:
-            lora = LoRA(module.weight.shape[0], module.weight.shape[1], rank=rank).to(model.device)
-            setattr(module, "lora", lora)
-            original_forward = module.forward
+    targets = [
+        module
+        for module in model.modules()
+        if isinstance(module, nn.Linear)
+    ]
+    for module in targets:
+        lora = LoRA(module.in_features, module.out_features, rank=rank)
+        lora = lora.to(device=module.weight.device, dtype=module.weight.dtype)
+        setattr(module, "lora", lora)
+        original_forward = module.forward
 
-            # 显式绑定
-            def forward_with_lora(x, layer1=original_forward, layer2=lora):
-                return layer1(x) + layer2(x)
+        # 显式绑定
+        def forward_with_lora(x, layer1=original_forward, layer2=lora):
+            return layer1(x) + layer2(x)
 
-            module.forward = forward_with_lora
+        module.forward = forward_with_lora
 
 
 def load_lora(model, path):
