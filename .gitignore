@@ -4,3 +4,9 @@ __pycache__/
 out
 website/
 docs-minimind/
+minimind-3/
+dataset/minimind_dataset/
+dataset/*.jsonl
+dataset/data/
+checkpoints/
+out_train/
